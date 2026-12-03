@@ -1,0 +1,6 @@
+{
+  "name": "PGHub",
+  "description": "Find your perfect Paying Guest (PG) accommodation across India — verified boys, girls, and co-living PGs with transparent rent, amenities, wishlists, and direct owner inquiries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,389 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Hardened Global Primitives
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Zero-DB-read admin check safe for list queries (enforces email_verified == true)
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'avisingh63075@gmail.com';
+    }
+
+    // Full admin check for single-doc operations (never used inside allow list)
+    function isAdmin() {
+      return isBootstrapAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringList(arr, minLen, maxLen) {
+      return arr is list && arr.size() >= minLen && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'city', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        isValidString(data.displayName, 1, 100) &&
+        (!('photoURL' in data) || isValidString(data.photoURL, 0, 500)) &&
+        data.role in ['student', 'owner'] &&
+        (!('city' in data) || isValidString(data.city, 0, 60)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['userId', 'email', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'email', 'phone', 'preferredCity', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidString(data.email, 3, 160) &&
+        (!('phone' in data) || isValidString(data.phone, 0, 20)) &&
+        (!('preferredCity' in data) || isValidString(data.preferredCity, 0, 60)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFavorite(data, userId, listingId) {
+      return data.keys().hasAll(['userId', 'listingId', 'listingName', 'city', 'monthlyRent', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'listingId', 'listingName', 'city', 'monthlyRent', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        isValidId(data.listingId) &&
+        data.listingId == listingId &&
+        isValidString(data.listingName, 1, 120) &&
+        isValidString(data.city, 1, 60) &&
+        data.monthlyRent is number &&
+        data.monthlyRent >= 1000 &&
+        data.monthlyRent <= 200000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPGListing(data, listingId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'city', 'locality', 'address', 'pgType',
+          'monthlyRent', 'securityDeposit', 'rating', 'reviewCount', 'description',
+          'imageUrl', 'gallery', 'amenities', 'roomTypes', 'rules', 'nearbyLandmarks',
+          'ownerName', 'featured', 'verified', 'isPublished', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'city', 'locality', 'address', 'pgType',
+          'monthlyRent', 'securityDeposit', 'rating', 'reviewCount', 'description',
+          'imageUrl', 'gallery', 'amenities', 'roomTypes', 'rules', 'nearbyLandmarks',
+          'ownerName', 'featured', 'verified', 'isPublished', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == listingId &&
+        isValidId(data.ownerId) &&
+        isValidString(data.name, 2, 120) &&
+        isValidString(data.city, 2, 60) &&
+        isValidString(data.locality, 2, 120) &&
+        isValidString(data.address, 4, 240) &&
+        data.pgType in ['Boys PG', 'Girls PG', 'Co-living'] &&
+        data.monthlyRent is number && data.monthlyRent >= 1500 && data.monthlyRent <= 150000 &&
+        data.securityDeposit is number && data.securityDeposit >= 0 && data.securityDeposit <= 300000 &&
+        data.rating is number && data.rating >= 0 && data.rating <= 5 &&
+        data.reviewCount is number && data.reviewCount >= 0 && data.reviewCount <= 50000 &&
+        isValidString(data.description, 10, 2000) &&
+        isValidString(data.imageUrl, 1, 500) &&
+        isBoundedStringList(data.gallery, 1, 8) &&
+        isBoundedStringList(data.amenities, 1, 15) &&
+        isBoundedStringList(data.roomTypes, 1, 6) &&
+        isBoundedStringList(data.rules, 0, 12) &&
+        isBoundedStringList(data.nearbyLandmarks, 0, 10) &&
+        isValidString(data.ownerName, 2, 100) &&
+        data.featured is bool &&
+        data.verified is bool &&
+        data.isPublished is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll([
+          'userId', 'listingId', 'listingName', 'city', 'fullName', 'phone',
+          'email', 'moveInDate', 'occupancyType', 'message', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'listingId', 'listingName', 'city', 'fullName', 'phone',
+          'email', 'moveInDate', 'occupancyType', 'message', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        isValidId(data.listingId) &&
+        isValidString(data.listingName, 2, 120) &&
+        isValidString(data.city, 2, 60) &&
+        isValidString(data.fullName, 2, 100) &&
+        isValidString(data.phone, 8, 20) &&
+        isValidString(data.email, 3, 160) &&
+        isValidString(data.moveInDate, 4, 30) &&
+        data.occupancyType in ['Single Sharing', 'Double Sharing', 'Triple Sharing'] &&
+        isValidString(data.message, 5, 1000) &&
+        data.status in ['pending', 'contacted', 'closed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['userId', 'name', 'email', 'subject', 'message', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'name', 'email', 'subject', 'message', 'status', 'createdAt']) &&
+        isValidId(data.userId) &&
+        isValidString(data.name, 2, 100) &&
+        isValidString(data.email, 3, 160) &&
+        isValidString(data.subject, 2, 140) &&
+        isValidString(data.message, 5, 1500) &&
+        data.status in ['new', 'resolved'] &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isSignedIn() && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrapAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'city', 'role', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'city', 'role', 'updatedAt']))
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // Strictly isolated PII subcollection
+      match /private/{infoId} {
+        allow get: if isValidId(userId) && isValidId(infoId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(infoId) &&
+          infoId == 'info' &&
+          isOwner(userId) &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(infoId) &&
+          infoId == 'info' &&
+          isValidUserPrivateInfo(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().updatedAt == request.time && (
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'preferredCity', 'updatedAt'])) ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'preferredCity', 'updatedAt']))
+          ) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(infoId) && (isOwner(userId) || isAdmin());
+      }
+
+      // User Wishlist / Favorites subcollection (Master Gate enforced)
+      match /favorites/{listingId} {
+        allow get: if isValidId(userId) &&
+          isValidId(listingId) &&
+          (isOwner(userId) || isAdmin()) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isSignedIn() && (
+          (isOwner(userId) && resource.data.userId == request.auth.uid) ||
+          isBootstrapAdmin()
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(listingId) &&
+          isOwner(userId) &&
+          isValidFavorite(incoming(), userId, listingId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(listingId) &&
+          (isOwner(userId) || isAdmin()) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+
+    match /pg_listings/{listingId} {
+      allow get: if isValidId(listingId) && (
+        resource.data.isPublished == true ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+
+      allow list: if resource.data.isPublished == true ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        isBootstrapAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(listingId) &&
+        isValidPGListing(incoming(), listingId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (incoming().verified == false && incoming().featured == false)) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(listingId) &&
+        isValidPGListing(incoming(), listingId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'city', 'locality', 'address', 'pgType', 'monthlyRent',
+              'securityDeposit', 'rating', 'reviewCount', 'description', 'imageUrl',
+              'gallery', 'amenities', 'roomTypes', 'rules', 'nearbyLandmarks',
+              'ownerName', 'featured', 'verified', 'isPublished', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().verified == existing().verified &&
+            incoming().featured == existing().featured &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'city', 'locality', 'address', 'pgType', 'monthlyRent',
+              'securityDeposit', 'description', 'imageUrl', 'gallery', 'amenities',
+              'roomTypes', 'rules', 'nearbyLandmarks', 'ownerName', 'isPublished', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(listingId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isBootstrapAdmin()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(inquiryId) &&
+        isValidInquiry(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(inquiryId) &&
+        isValidInquiry(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().listingId == existing().listingId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (
+            existing().userId == request.auth.uid &&
+            existing().status != 'closed' &&
+            incoming().status == 'closed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(inquiryId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /contact_messages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isBootstrapAdmin()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidContactMessage(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'new' &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidContactMessage(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        existing().status != 'resolved' &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+
+      allow delete: if isVerifiedUser() && isValidId(messageId) && isAdmin();
+    }
+  }
+}
